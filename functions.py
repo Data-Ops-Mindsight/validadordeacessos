@@ -336,13 +336,15 @@ def formatar_acessos_duplo(row, opcao_full, lista_controle, tem_token_full, vali
         status = row.get(f'status_{modulo}')
         nome_mod = NOMES_MODULOS[modulo]
         if status == STATUS_INATIVO:
-            # Trick de reativação: sobe SEM o módulo no Passo 1 e COM ele no Passo 2
             if modulo in lista_csv1:
+                # Trick de reativação: já tem o módulo, então sobe SEM ele no Passo 1 e COM ele no Passo 2
                 lista_csv1.remove(modulo)
                 motivos.append(f'remover {modulo} para trick de reativação (inativo no {nome_mod})')
+                readicionar.append(modulo)
             else:
-                motivos.append(f'faltava {modulo} e está inativo no {nome_mod} (enviado direto para o trick)')
-            readicionar.append(modulo)
+                # Não tem o módulo: só adicionar no Passo 1 já gera a mudança que reativa no módulo
+                lista_csv1.append(modulo)
+                motivos.append(f'faltava {modulo} (inativo no {nome_mod}: adicionar já reativa)')
         else:
             if modulo not in lista_csv1:
                 lista_csv1.append(modulo)
@@ -399,9 +401,11 @@ def formatar_acessos_duplo(row, opcao_full, lista_controle, tem_token_full, vali
                 if 'full' in lista_csv1:
                     lista_csv1.remove('full')
                     motivos.append('remover full para trick de reativação')
+                    readicionar.append('full')
                 else:
-                    motivos.append('faltava full (enviado direto para o trick)')
-                readicionar.append('full')
+                    # Não tem o full: só adicionar no Passo 1 já gera a mudança que reativa no Hub
+                    lista_csv1.append('full')
+                    motivos.append('faltava full (inativo no People Hub: adicionar já reativa)')
             else:
                 if 'full' not in lista_csv1:
                     lista_csv1.append('full')
