@@ -33,7 +33,7 @@ import streamlit as st
 from functions import *
 
 MIME_EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-MODO_EMPRESA, MODO_AREA = 'Por Empresa', 'Por Área'
+MODO_EMPRESA, MODO_AREA, MODO_TODOS = 'Por Empresa', 'Por Área', 'Todos os funcionários'
 
 
 # =============================================================================
@@ -96,6 +96,14 @@ def carregar_dados_hub(tenant, token):
     hierarquia = chamar_api("a hierarquia de áreas do People Hub", get_hub_area_hierarchy_api, tenant, token)
     regras = chamar_api("as regras de acesso do People Hub", get_hub_access_rules_api, tenant, token)
     niveis = chamar_api("os níveis de senioridade do People Hub", get_hub_seniority_levels_api, tenant, token)
+    # Todos os funcionários (inclusive desligados) e o histórico de áreas, usados na opção
+    # "Todos os funcionários" com desligados. Se falhar, a aba segue só com os ativos.
+    try:
+        todos = get_hub_employees_api(tenant, token)
+        hist_areas = get_hub_areas_api(tenant, token)
+        erro_desligados = ''
+    except Exception as e:
+        todos, hist_areas, erro_desligados = pd.DataFrame(), pd.DataFrame(), str(e)
 
     # Níveis de senioridade cadastrados: id -> nome (coluna level), na ordem do cadastro
     mapa_niveis, lista_niveis = {}, []
@@ -114,7 +122,38 @@ def carregar_dados_hub(tenant, token):
         'Email': func['email'] if 'email' in func.columns else '',
         'gestor_id': func['manager_id'].apply(_id) if 'manager_id' in func.columns else '',
         'Área': func['area'].apply(_texto) if 'area' in func.columns else '',
+        'Status': 'Ativo',
     }).drop_duplicates('person_id')
+
+    # --- Desligados: quem está na lista completa do Hub, mas não na de ativos ---
+    if todos is not None and not todos.empty and 'id' in todos.columns:
+        t = todos.copy()
+        t['_id'] = t['id'].apply(_id)
+        t = t[~t['_id'].isin(set(base['person_id'])) & (t['_id'] != '')].drop_duplicates('_id')
+        if 'name' in t.columns:
+            nomes = t['name'].apply(_texto)
+        else:
+            nomes = (t.get('first_name', pd.Series('', index=t.index)).fillna('').astype(str) + ' ' +
+                     t.get('last_name', pd.Series('', index=t.index)).fillna('').astype(str)).apply(_texto)
+        # Área do desligado: a última área (a principal, quando houver) do histórico
+        area_hist = pd.DataFrame(columns=['name'])
+        if hist_areas is not None and not hist_areas.empty and 'person' in hist_areas.columns:
+            h = hist_areas.copy()
+            if 'is_primary' in h.columns:
+                h['_prim'] = h['is_primary'].astype(str).str.strip().str.lower().isin(['true', '1', '1.0'])
+                h['_p'] = h['person'].apply(_id)
+                h = h[h['_prim'] | ~h.groupby('_p')['_prim'].transform('any')]
+            area_hist = _atual_por_pessoa(h, ['name'])
+        desligados = pd.DataFrame({
+            'person_id': t['_id'].values,
+            'Nome': nomes.values,
+            'user_id': t['user'].apply(_id).values if 'user' in t.columns else '',
+            'Email': t['email'].values if 'email' in t.columns else '',
+            'gestor_id': '',
+            'Área': t['_id'].map(area_hist['name']).apply(_texto).values,
+            'Status': 'Desligado',
+        })
+        base = pd.concat([base, desligados], ignore_index=True)
     emp_atual = _atual_por_pessoa(empresas, ['name'])
     cargo_atual = _atual_por_pessoa(cargos, ['name', 'level', 'seniority_level'])
     base['Empresa'] = base['person_id'].map(emp_atual['name']).apply(_texto)
@@ -158,7 +197,8 @@ def carregar_dados_hub(tenant, token):
         'cargos': sorted(c for c in base['Cargo'].unique() if c),
         'senioridades': list(dict.fromkeys(lista_niveis)) or sorted(s for s in base['Senioridade'].unique() if s),
     }
-    return {'base': base, 'filhas': filhas, 'regras': regras, 'opcoes': opcoes}
+    return {'base': base, 'filhas': filhas, 'regras': regras, 'opcoes': opcoes,
+            'erro_desligados': erro_desligados}
 
 
 def _com_areas_abaixo(areas, filhas):
@@ -179,13 +219,19 @@ def _avaliar_bp(cfg, base, filhas):
     if cfg['modo'] == MODO_EMPRESA:
         dentro = base['Empresa'].isin(cfg['incluir'])
         motivo_fora = 'Fora das empresas do BP'
-    else:
+    elif cfg['modo'] == MODO_AREA:
         areas = _com_areas_abaixo(cfg['incluir'], filhas) if cfg['abaixo'] else set(cfg['incluir'])
         dentro = base['Área'].isin(areas)
         motivo_fora = 'Fora das áreas do BP'
+    else:
+        dentro = pd.Series(True, index=base.index)
+        motivo_fora = ''
 
     motivo = pd.Series('', index=base.index)
     motivo[~dentro] = motivo_fora
+    # Desligados só entram em "Todos os funcionários" com a opção de incluir desligados marcada
+    if not (cfg['modo'] == MODO_TODOS and cfg.get('desligados')):
+        motivo[base['Status'] == 'Desligado'] = 'Funcionário desligado'
     excl_areas = _com_areas_abaixo(cfg['excl_areas'], filhas) if cfg['excl_areas_abaixo'] else set(cfg['excl_areas'])
     for coluna, valores, texto in [('Área', excl_areas, 'Área excluída'),
                                    ('Empresa', set(cfg['excl_empresas']), 'Empresa excluída'),
@@ -200,7 +246,8 @@ def _avaliar_bp(cfg, base, filhas):
 def _liderados(base):
     """Mapa gestor -> todos os liderados abaixo dele (todos os níveis), só entre os ativos."""
     diretos = {}
-    for p, g in zip(base['person_id'], base['gestor_id']):
+    ativos = base[base['Status'] == 'Ativo']
+    for p, g in zip(ativos['person_id'], ativos['gestor_id']):
         if g and g != p:
             diretos.setdefault(g, []).append(p)
     todos = {}
@@ -224,19 +271,21 @@ def render_aba6():
     st.info(
         "💡 **O que esta aba faz?** No People Hub, o acesso **admin** mostra todos os funcionários da empresa. "
         "Quando o cliente não quer isso, cada **BP** recebe **regras de acesso** que liberam só alguns "
-        "funcionários, **por Empresa** ou **por Área**. Esta aba calcula essas regras em massa.\n\n"
+        "funcionários, **por Empresa**, **por Área** ou **todos**. Esta aba calcula essas regras em massa.\n\n"
         "⚙️ **Como funciona para cado BP:**\n"
         "- **Por Empresa:** o BP vê os funcionários das empresas escolhidas. Dá para excluir áreas, cargos e "
         "senioridades;\n"
         "- **Por Área:** o BP vê os funcionários das áreas escolhidas e, se marcado, de **todas as áreas abaixo** "
-        "delas. Dá para excluir empresas, cargos e senioridades.\n\n"
+        "delas. Dá para excluir empresas, cargos e senioridades;\n"
+        "- **Todos os funcionários:** o BP vê todos os funcionários ativos e, se marcado, também os "
+        "**desligados**. Dá para excluir empresas, áreas, cargos e senioridades.\n\n"
         "📄 **Regras geradas para cada funcionário que o BP pode ver:**\n"
         "- **individual:** sempre. Libera aquele funcionário;\n"
         "- **tree:** só para **gestores** cuja equipe inteira (todos os níveis abaixo) também pode ser vista "
         "pelo BP. O tree libera a equipe do gestor, então, se alguém da equipe estiver fora da regra "
         "(ex.: um cargo excluído), o gestor recebe só o individual.\n\n"
         "O **owner** da regra é o usuário (user) do próprio BP, e o BP não entra na própria regra (ele já se vê). "
-        "Só são considerados os funcionários **ativos** no People Hub."
+        "Os funcionários **desligados** só entram na opção *Todos os funcionários* com a caixa de desligados marcada."
     )
 
     # -------------------------------------------------------------------------
@@ -269,7 +318,9 @@ def render_aba6():
         return
 
     base, opcoes = dados['base'], dados['opcoes']
-    st.success(f"Dados de **{st.session_state.t6_tenant}** carregados: {len(base)} funcionários ativos, "
+    qtd_ativos = int((base['Status'] == 'Ativo').sum())
+    st.success(f"Dados de **{st.session_state.t6_tenant}** carregados: {qtd_ativos} funcionários ativos, "
+               f"{len(base) - qtd_ativos} desligados, "
                f"{len(opcoes['empresas'])} empresas, {len(opcoes['areas'])} áreas e "
                f"{len(dados['regras'])} regras de acesso já cadastradas.")
 
@@ -278,8 +329,9 @@ def render_aba6():
     # -------------------------------------------------------------------------
     st.markdown("### 👥 Configuração dos BPs")
     # Opções de BP: "Nome (email)" -> person_id
+    ativos = base[base['Status'] == 'Ativo']
     rotulos = {f"{n} ({e})" if _texto(e) else n: p
-               for n, e, p in sorted(zip(base['Nome'], base['Email'], base['person_id']))}
+               for n, e, p in sorted(zip(ativos['Nome'], ativos['Email'], ativos['person_id']))}
     qtd = st.number_input("Quantos BPs terão regras de acesso?", min_value=1, max_value=30, value=1, step=1, key="qtd_bps_t6")
 
     configs, erros = [], []
@@ -288,12 +340,26 @@ def render_aba6():
             st.markdown(f"#### {i + 1}º BP")
             bp = st.selectbox("Funcionário (BP)", options=list(rotulos), index=None, key=f"t6_bp_{i}",
                               placeholder="Digite para buscar pelo nome...")
-            modo = st.radio("O BP vai visualizar os funcionários:", [MODO_EMPRESA, MODO_AREA],
+            modo = st.radio("O BP vai visualizar os funcionários:", [MODO_EMPRESA, MODO_AREA, MODO_TODOS],
                             horizontal=True, key=f"t6_modo_{i}")
             cfg = {'modo': modo, 'abaixo': False, 'excl_areas': [], 'excl_areas_abaixo': False,
-                   'excl_empresas': [], 'excl_cargos': [], 'excl_senioridades': []}
+                   'excl_empresas': [], 'excl_cargos': [], 'excl_senioridades': [], 'desligados': False}
 
-            if modo == MODO_EMPRESA:
+            if modo == MODO_TODOS:
+                cfg['incluir'] = ['todos']
+                cfg['desligados'] = st.checkbox("Incluir também os funcionários desligados", key=f"t6_desl_{i}")
+                if cfg['desligados'] and dados.get('erro_desligados'):
+                    st.warning("Não foi possível buscar os desligados no People Hub, então só os ativos entram. "
+                               f"Detalhe: {dados['erro_desligados']}")
+                st.markdown("**Exclusões** (funcionários que o BP **não** pode ver):")
+                e1, e2, e3, e4 = st.columns(4)
+                if e1.checkbox("Excluir empresas", key=f"t6_txe_{i}"):
+                    cfg['excl_empresas'] = e1.multiselect("Empresas excluídas", opcoes['empresas'], key=f"t6_txel_{i}")
+                if e2.checkbox("Excluir áreas", key=f"t6_txa_{i}"):
+                    cfg['excl_areas'] = e2.multiselect("Áreas excluídas", opcoes['areas'], key=f"t6_txal_{i}")
+                    cfg['excl_areas_abaixo'] = e2.checkbox("Excluir também as áreas abaixo", value=True, key=f"t6_txab_{i}")
+                ex_cargo, ex_sen = e3, e4
+            elif modo == MODO_EMPRESA:
                 cfg['incluir'] = st.multiselect("Empresas que o BP visualiza", opcoes['empresas'], key=f"t6_emp_{i}")
                 st.markdown("**Exclusões** (funcionários dessas empresas que o BP **não** pode ver):")
                 e1, e2, e3 = st.columns(3)
@@ -337,7 +403,7 @@ def render_aba6():
             liderados = _liderados(base)
             regras = dados['regras']
             info = base.set_index('person_id')
-            cols_info = ['Nome', 'Empresa', 'Área', 'Área pai', 'Cargo', 'Senioridade']
+            cols_info = ['Nome', 'Status', 'Empresa', 'Área', 'Área pai', 'Cargo', 'Senioridade']
             novas, existentes, resumo = [], [], []
 
             for cfg in configs:
@@ -378,13 +444,14 @@ def render_aba6():
                                       if liderados.get(p) else 'Tree em quem não é mais gestor')
                     else:
                         dados_func = {'Nome': f'(person {p})'}
-                        motivo = 'Funcionário não está ativo no People Hub'
+                        motivo = 'Funcionário não encontrado no People Hub'
                     qtd_nao_batem += bool(motivo)
                     existentes.append({'BP': cfg['nome'], 'Funcionário': dados_func.pop('Nome'), **dados_func,
                                        'Tipo': tipo or '-', 'Ainda bate?': 'Sim' if not motivo else 'Não',
                                        'Motivo': motivo or '-'})
 
-                resumo.append({'BP': cfg['nome'], 'Modo': cfg['modo'],
+                modo_txt = cfg['modo'] + (' (com desligados)' if cfg['modo'] == MODO_TODOS and cfg['desligados'] else '')
+                resumo.append({'BP': cfg['nome'], 'Modo': modo_txt,
                                'Funcionários que visualiza': len(visiveis),
                                'Gestores com tree': qtd_tree,
                                'Já tinham todas as regras': qtd_completos,
