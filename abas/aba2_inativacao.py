@@ -18,6 +18,7 @@ import time
 
 # Como o arquivo é executado a partir do app.py (na raiz), importamos diretamente
 from functions import *
+from abas.aba1_validacao import gerar_downloads
 
 # Valores que o Auth usa para indicar "usuário ativo"
 VALORES_ATIVO = [1, True, '1', 'True', 1.0]
@@ -54,6 +55,9 @@ def render_aba2():
     # -------------------------------------------------------------------------
     st.markdown("### 📁 Base de Usuários (Auth)")
     arquivo_auth_t2 = st.file_uploader("Faça o upload da base exportada do Auth (.csv)", type=['csv'], key="arquivo_auth_t2")
+
+    chunk_size_t2 = st.number_input("Dividir o arquivo final de quantos em quantos usuários? (Deixe 0 para não dividir)",
+                                    min_value=0, value=0, step=100, key="chunk_size_t2")
 
     if st.button("Processar Inativações", key="btn_t2"):
         if not tenant_t2 or not token_controle_t2 or not arquivo_auth_t2:
@@ -165,7 +169,6 @@ def render_aba2():
             st.warning(st.session_state.t2_msg)
             with st.expander("👁️ Ver lista de usuários que serão inativados"):
                 st.dataframe(st.session_state.t2_df[['username', 'email', 'first_name', 'last_name']], use_container_width=True)
-            st.download_button("📥 Baixar Inativação (CSV)",
-                               data=st.session_state.t2_df.to_csv(index=False, sep=',', encoding='utf-8-sig'),
-                               file_name=f"{st.session_state.t2_tenant}_inativar_acessos.csv",
-                               mime="text/csv", key="down3")
+            # Um CSV só, ou vários CSVs dentro de um ZIP (mesma divisão da aba Validação)
+            gerar_downloads(st.session_state.t2_df, st.session_state.t2_tenant, "inativar_acessos", "inativar",
+                            "📥 Baixar Inativação (CSV)", "down3", chunk_size_t2)
