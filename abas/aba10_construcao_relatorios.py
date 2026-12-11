@@ -32,12 +32,14 @@ import streamlit as st
 
 from functions import *
 from abas.aba10_relatorio_livre import render_relatorio_livre
+from abas.aba10_relatorios_recorrentes import render_relatorios_recorrentes
 
 MIME_EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 VAZIOS = {'nan', 'none', '', '-', 'nat', 'null'}
 SEM_VALOR = '(sem informação na data)'
 TIPO_CONTROLE = "📜 Histórico do Controle (Headcount / Movimentação)"
 TIPO_LIVRE = "🧩 Relatório livre (People Hub + Performance)"
+TIPO_RECORRENTE = "📅 Relatórios recorrentes"
 
 
 # =============================================================================
@@ -532,9 +534,13 @@ def render_aba10():
         st.session_state.setdefault(chave, valor)
 
     st.header("Construção de Relatórios")
-    tipo = st.radio("Tipo de relatório", [TIPO_CONTROLE, TIPO_LIVRE], horizontal=True, key="tipo_relatorio_t10")
+    tipo = st.radio("Tipo de relatório", [TIPO_CONTROLE, TIPO_LIVRE, TIPO_RECORRENTE], horizontal=True,
+                    key="tipo_relatorio_t10")
     if tipo == TIPO_LIVRE:
         render_relatorio_livre()
+        return
+    if tipo == TIPO_RECORRENTE:
+        render_relatorios_recorrentes()
         return
 
     st.info(

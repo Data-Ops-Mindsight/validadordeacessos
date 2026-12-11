@@ -354,7 +354,7 @@ def montar_anotacoes(pessoas, anot):
     if anot.empty or 'person' not in anot.columns:
         return _com_pessoa(pd.DataFrame(columns=['_pid', 'Data', 'Autor', 'Anotação']), pessoas)
     nome_por_user = dict(zip(pessoas['_user'], pessoas['Nome']))
-    col_autor_nome = _col(anot, ['user.name', 'user.full_name', 'author.name'])
+    col_autor_nome = _col(anot, ['user.person.name', 'user.name', 'user.full_name', 'author.name'])
     col_autor_id = _col(anot, ['user.id'])
 
     def autor(r):
@@ -365,7 +365,7 @@ def montar_anotacoes(pessoas, anot):
 
     out = pd.DataFrame({
         '_pid': anot['person'].map(_id),
-        'Data': anot['date'].map(_data_br) if 'date' in anot.columns else '',
+        'Data': anot[_col(anot, ['date', 'created'])].map(_data_br) if _col(anot, ['date', 'created']) else '',
         'Autor': anot.apply(autor, axis=1),
         'Anotação': anot['text'].map(_sem_html) if 'text' in anot.columns else '',
     })
@@ -383,7 +383,7 @@ def montar_feedbacks(pessoas, fb):
         '_pid': g('target.id').map(_id) if 'target.id' in fb.columns else g('target').map(_id),
         'Data': g('created').map(_data_br), 'Assunto': g('subject').map(lambda v: _sem_html(_legivel(v))),
         'Feedback': g('description').map(lambda v: _sem_html(_legivel(v))),
-        'Categoria': g('category').map(_legivel), 'Enviado por': g('sender.name').map(_codigo),
+        'Categoria': (g('category.name') if 'category.name' in fb.columns else g('category')).map(_legivel), 'Enviado por': g('sender.name').map(_codigo),
         'E-mail de quem enviou': g('sender.email').map(_codigo), 'Lido em': g('read_date').map(_data_br),
         'Competências': g('local_competences').map(_legivel),
     })
