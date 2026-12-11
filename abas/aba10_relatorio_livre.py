@@ -1,5 +1,5 @@
 """
-Aba 12 - Relatório Livre (People Hub + Performance).
+Relatório Livre (People Hub + Performance) - modo da aba 10 (Construção de Relatórios).
 
 Monta um relatório juntando várias fontes de dados ligadas à pessoa. Nada é gravado em
 nenhum módulo.
@@ -16,6 +16,7 @@ Para criar uma fonte nova do People Hub ligada pelo person: acrescente uma entra
 e em FONTES_SIMPLES (função da API + nomes das colunas).
 """
 
+import html
 import json
 import re
 
@@ -33,7 +34,7 @@ FMT_ABAS, FMT_UNICA = "Uma aba por fonte", "Tudo em uma aba só"
 # Catálogo: chave -> (nome na tela, módulo)
 FONTES = {
     'base': ("Base de funcionários (ativos e desligados)", 'hub'),
-    'historico': ("Histórico cadastral (cargo, área, gestor, salário, contrato, admissão e desligamento)", 'hub'),
+    'historico': ("Histórico cadastral (empresa, filial, contrato, admissão, desligamento, cargo, área, gestor e salário)", 'hub'),
     'anotacoes': ("Anotações dos perfis", 'hub'),
     'feedbacks': ("Feedbacks recebidos", 'hub'),
     'ausencias': ("Ausências", 'hub'),
@@ -75,6 +76,10 @@ NOMES_EXPORT = {
     'data_de_saída': 'Data de desligamento', 'data_do_ultimo_registro': 'Data do último registro', 'área': 'Área',
     'posição': 'Cargo', 'empresa': 'Empresa', 'tempo_total_de_empresas_em_dias': 'Tempo de empresa (dias)',
     'centro_de_custos': 'Centro de custos', 'código_centro_de_custos': 'Código do centro de custos',
+}
+TIPOS_ENTRADA_SAIDA = {
+    'admission': 'Admissão', 'rehire': 'Recontratação', 'transfer': 'Transferência', 'resignation': 'Pedido de demissão',
+    'dismissal': 'Demissão', 'termination': 'Desligamento', 'retirement': 'Aposentadoria', 'death': 'Falecimento',
 }
 IGNORAR_EXPORT = {'id', 'nome', 'sobrenome', 'email', 'cpf', 'nome completo', 'id_gestor'}
 
@@ -120,6 +125,18 @@ def _data_br(valor):
     return '' if pd.isna(d) else d.strftime('%d/%m/%Y')
 
 
+def _sem_html(valor):
+    """Tira as tags HTML do texto (ex.: <b>RG:</b> 123<br />) e mantém as quebras de linha."""
+    texto = _codigo(valor) if not isinstance(valor, str) else valor
+    if not texto:
+        return ''
+    texto = re.sub(r'(?i)<\s*br\s*/?\s*>|</\s*(p|div|li)\s*>', '\n', texto)
+    texto = re.sub(r'(?i)<\s*li[^>]*>', '• ', texto)
+    texto = html.unescape(re.sub(r'<[^>]+>', '', texto))
+    linhas = [" ".join(l.split()) for l in texto.replace('\r', '').split('\n')]
+    return "\n".join(l for l in linhas if l).strip()
+
+
 def _legivel(valor):
     """Listas e dicionários viram texto legível; o resto fica como está."""
     if isinstance(valor, list):
@@ -148,6 +165,53 @@ def _funcao(nome):
 def _api(descricao, nome_funcao, *args):
     df = chamar_api(descricao, _funcao(nome_funcao), *args)
     return df.copy() if isinstance(df, pd.DataFrame) else pd.DataFrame()
+
+
+def buscar_vinculos(tenant, token):
+    """
+    Vínculos com a empresa no People Hub (endpoint companies com ?expand=~all): um registro por
+    período, com empresa, filial, tipo de contrato, tipo de entrada e de desligamento.
+    """
+    from mindsight_api_requests.main import get_dataframe_from_api
+    df = chamar_api("os vínculos (empresa, filial e contrato) do People Hub", get_dataframe_from_api,
+                    'hub', tenant, 'companies/?expand=~all', token, end_url_with_slash=False)
+    return preparar_vinculos(df if isinstance(df, pd.DataFrame) else pd.DataFrame())
+
+
+def preparar_vinculos(df):
+    """Padroniza os vínculos: _pid, Empresa, Filial, Contrato, Entrada, Saída, start, end."""
+    cols = ['_pid', 'Empresa', 'Filial', 'Contrato', 'Entrada', 'Saída', 'start', 'end']
+    if df.empty or 'person' not in df.columns:
+        return pd.DataFrame(columns=cols)
+
+    def pega(opcoes):
+        for c in opcoes:
+            if c in df.columns:
+                return df[c].map(lambda v: _codigo(_legivel(v)))
+        return pd.Series('', index=df.index)
+
+    out = pd.DataFrame({
+        '_pid': df['person'].map(_id),
+        'Empresa': pega(['corporation.name', 'name', 'corporation']),
+        'Filial': pega(['branch_corporation.name', 'unit_name', 'branch_corporation']),
+        'Contrato': pega(['contract.description_pt_br', 'contract.description', 'contract']),
+        'Entrada': pega(['entrance_type']).map(lambda v: TIPOS_ENTRADA_SAIDA.get(v, v)),
+        'Saída': pega(['termination_type']).map(lambda v: TIPOS_ENTRADA_SAIDA.get(v, v)),
+        'start': pega(['start_date']), 'end': pega(['end_date']),
+    })
+    # Filial vazia que veio como URL/id da API não ajuda: mantém só texto
+    out['Filial'] = out['Filial'].map(lambda v: '' if v.startswith('http') else v)
+    return out[out['_pid'] != ''].reset_index(drop=True)
+
+
+def vinculo_atual(vinc):
+    """Por pessoa, o vínculo aberto mais recente (ou o mais recente, para desligados)."""
+    if vinc.empty:
+        return vinc
+    v = vinc.copy()
+    v['_aberto'] = v['end'] == ''
+    v['_ini'] = pd.to_datetime(v['start'], errors='coerce')
+    return v.sort_values(['_pid', '_aberto', '_ini']).groupby('_pid').tail(1).drop(columns=['_aberto', '_ini'])
 
 
 def _formatar_datas(df, colunas):
@@ -215,7 +279,7 @@ def montar_base(pessoas, exportacao):
     return out
 
 
-def montar_historico(pessoas, cargos, areas, gestores, salarios, base):
+def montar_historico(pessoas, cargos, areas, gestores, salarios, base, vinculos=None):
     """Uma linha por período: Tipo, Valor, Detalhe, Início, Fim."""
     linhas = []
     nome_por_pid = dict(zip(pessoas['_pid'], pessoas['Nome']))
@@ -244,7 +308,26 @@ def montar_historico(pessoas, cargos, areas, gestores, salarios, base):
     add(salarios, 'Salário', 'salary', lambda r: " | ".join(x for x in [
         _codigo(r.get('raise_type')), _codigo(r.get('salary_currency'))] if x), col_ini='date', col_fim=None)
 
-    # Contrato, admissão e desligamento: o People Hub só guarda o valor atual
+    # Vínculos (endpoint companies): cada período traz empresa, filial, contrato, entrada e saída
+    if vinculos is not None and not vinculos.empty:
+        for _, r in vinculos.iterrows():
+            ini, fim = _data_br(r['start']), _data_br(r['end'])
+            linhas.append({'_pid': r['_pid'], 'Tipo': 'Empresa', 'Valor': r['Empresa'],
+                           'Detalhe': f"Filial {r['Filial']}" if r['Filial'] else '', 'Início': ini, 'Fim': fim})
+            if r['Contrato']:
+                linhas.append({'_pid': r['_pid'], 'Tipo': 'Tipo de contrato', 'Valor': r['Contrato'],
+                               'Detalhe': '', 'Início': ini, 'Fim': fim})
+            if ini:
+                linhas.append({'_pid': r['_pid'], 'Tipo': 'Entrada' if r['Entrada'] == 'Transferência' else 'Admissão',
+                               'Valor': ini, 'Detalhe': r['Entrada'],
+                               'Início': ini, 'Fim': ''})
+            if fim:
+                linhas.append({'_pid': r['_pid'], 'Tipo': 'Saída' if r['Saída'] == 'Transferência' else 'Desligamento',
+                               'Valor': fim, 'Detalhe': r['Saída'],
+                               'Início': fim, 'Fim': ''})
+        base = base[~base['_pid'].isin(set(vinculos['_pid']))]  # quem tem vínculo já entrou acima
+
+    # Quem não tem vínculo: usa o valor atual do relatório de funcionários (contrato, admissão e desligamento)
     for _, r in base.iterrows():
         adm, desl = _codigo(r.get('Data de admissão')), _codigo(r.get('Data de desligamento'))
         contrato = _codigo(r.get('Tipo de contrato'))
@@ -259,7 +342,8 @@ def montar_historico(pessoas, cargos, areas, gestores, salarios, base):
     hist = pd.DataFrame(linhas, columns=['_pid', 'Tipo', 'Valor', 'Detalhe', 'Início', 'Fim'])
     if hist.empty:
         return _com_pessoa(hist, pessoas)
-    ordem = {t: i for i, t in enumerate(['Admissão', 'Tipo de contrato', 'Cargo', 'Área', 'Gestor', 'Salário', 'Desligamento'])}
+    ordem = {t: i for i, t in enumerate(['Admissão', 'Entrada', 'Empresa', 'Tipo de contrato', 'Cargo', 'Área', 'Gestor', 'Salário',
+                                             'Saída', 'Desligamento'])}
     hist['_o'] = hist['Tipo'].map(ordem)
     hist['_d'] = pd.to_datetime(hist['Início'], format='%d/%m/%Y', errors='coerce')
     hist = hist.sort_values(['_pid', '_o', '_d']).drop(columns=['_o', '_d'])
@@ -283,7 +367,7 @@ def montar_anotacoes(pessoas, anot):
         '_pid': anot['person'].map(_id),
         'Data': anot['date'].map(_data_br) if 'date' in anot.columns else '',
         'Autor': anot.apply(autor, axis=1),
-        'Anotação': anot['text'].map(_codigo) if 'text' in anot.columns else '',
+        'Anotação': anot['text'].map(_sem_html) if 'text' in anot.columns else '',
     })
     out['_d'] = pd.to_datetime(out['Data'], format='%d/%m/%Y', errors='coerce')
     out = out.sort_values(['_pid', '_d']).drop(columns='_d')
@@ -297,7 +381,8 @@ def montar_feedbacks(pessoas, fb):
     g = lambda c: fb[c] if c in fb.columns else pd.Series('', index=fb.index)
     out = pd.DataFrame({
         '_pid': g('target.id').map(_id) if 'target.id' in fb.columns else g('target').map(_id),
-        'Data': g('created').map(_data_br), 'Assunto': g('subject').map(_legivel), 'Feedback': g('description').map(_legivel),
+        'Data': g('created').map(_data_br), 'Assunto': g('subject').map(lambda v: _sem_html(_legivel(v))),
+        'Feedback': g('description').map(lambda v: _sem_html(_legivel(v))),
         'Categoria': g('category').map(_legivel), 'Enviado por': g('sender.name').map(_codigo),
         'E-mail de quem enviou': g('sender.email').map(_codigo), 'Lido em': g('read_date').map(_data_br),
         'Competências': g('local_competences').map(_legivel),
@@ -313,6 +398,8 @@ def montar_simples(pessoas, df, colunas):
         if api in df.columns:
             serie = df[api]
             out[nome] = serie.map(_data_br) if ('date' in api) else serie.map(_legivel)
+            if api == 'observations':
+                out[nome] = out[nome].map(_sem_html)
     return _com_pessoa(out, pessoas)
 
 
@@ -394,7 +481,7 @@ def montar_notas_perf(pessoas, por_rodada):
             'Nota calibrada': g('calibrated_final_score').values,
             'Nota calibrada (rótulo)': g('calibrated_final_score_label').map(_codigo).values,
             'Status da calibração': g('participant_calibration_status').map(_codigo).values,
-            'Justificativa da calibração': g('calibration_justification').map(_codigo).values,
+            'Justificativa da calibração': g('calibration_justification').map(_sem_html).values,
             'Gestor no Performance': g('manager.name').map(_codigo).values,
         })
         secoes = df['score_by_question_set_instances'].map(_achatar_notas) if 'score_by_question_set_instances' in df.columns \
@@ -425,7 +512,7 @@ def montar_respostas_perf(pessoas, por_rodada):
             'Pergunta': g('question').map(_legivel).values,
             'Resposta': g('answer').map(_legivel).values,
             'Valor da resposta': g('answer_value').values,
-            'Comentário': g('comment').map(_legivel).values,
+            'Comentário': g('comment').map(lambda v: _sem_html(_legivel(v))).values,
         })
         out['_pid'] = _ligar_participante(df, pessoas, [], ['evaluated_key']).values
         out['_nome'] = g('evaluated_name').map(_codigo).values
@@ -442,7 +529,7 @@ def montar_respostas_perf(pessoas, por_rodada):
 # =============================================================================
 def buscar(tenant, token_hub, token_perf, fontes, rodadas, ignorar_mindsight, bar):
     """Busca e monta cada fonte escolhida. rodadas: lista de (id, nome) do Performance."""
-    passos = 3 + len(fontes) + (len(rodadas) if any(f.startswith('perf') for f in fontes) else 0)
+    passos = 4 + len(fontes) + (len(rodadas) if any(f.startswith('perf') for f in fontes) else 0)
     feito = [0]
 
     def avancar(texto):
@@ -455,11 +542,21 @@ def buscar(tenant, token_hub, token_perf, fontes, rodadas, ignorar_mindsight, ba
     pessoas = montar_pessoas(todos, ativos, ignorar_mindsight)
 
     res = {}
-    base = None
+    base, vinculos = None, None
     if 'base' in fontes or 'historico' in fontes:
         avancar("Obtendo o relatório de funcionários do People Hub...")
         exp = _api("o relatório de funcionários do People Hub", 'get_hub_relatorio_funcionarios_api', tenant, token_hub)
         base = montar_base(pessoas, exp)
+        avancar("Obtendo os vínculos (empresa, filial e contrato) do People Hub...")
+        vinculos = buscar_vinculos(tenant, token_hub)
+        if not vinculos.empty:
+            # Base: empresa, filial e contrato do vínculo atual
+            atual = vinculo_atual(vinculos).set_index('_pid')
+            for col, origem in [('Empresa', 'Empresa'), ('Filial', 'Filial'), ('Tipo de contrato', 'Contrato')]:
+                valores = base['_pid'].map(atual[origem]).fillna('')
+                base[col] = valores.where(valores != '', base[col] if col in base.columns else '')
+            frente = ['_pid'] + COLS_PESSOA
+            base = base[frente + [c for c in base.columns if c not in frente]]
         if 'base' in fontes:
             res['base'] = base
     if 'historico' in fontes:
@@ -470,7 +567,7 @@ def buscar(tenant, token_hub, token_perf, fontes, rodadas, ignorar_mindsight, ba
             _api("as áreas do People Hub", 'get_hub_areas_api', tenant, token_hub),
             _api("os gestores do People Hub", 'get_hub_managers_api', tenant, token_hub),
             _api("os salários do People Hub", 'get_hub_salaries_api', tenant, token_hub),
-            base)
+            base, vinculos)
     if 'anotacoes' in fontes:
         avancar("Obtendo as anotações do People Hub...")
         res['anotacoes'] = montar_anotacoes(pessoas, _api("as anotações do People Hub", 'get_hub_annotations_api', tenant, token_hub))
@@ -520,8 +617,7 @@ def aba_unica(tabelas):
 # =============================================================================
 # TELA
 # =============================================================================
-def render_aba12():
-    st.header("Relatório Livre")
+def render_relatorio_livre():
     st.info(
         "💡 Junte dados de vários módulos em um relatório só. Escolha as fontes, informe os tokens "
         "dos módulos usados e clique em **Buscar dados**. Depois, para cada fonte, escolha o filtro "

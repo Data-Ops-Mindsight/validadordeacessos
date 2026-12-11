@@ -31,10 +31,13 @@ import pandas as pd
 import streamlit as st
 
 from functions import *
+from abas.aba10_relatorio_livre import render_relatorio_livre
 
 MIME_EXCEL = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 VAZIOS = {'nan', 'none', '', '-', 'nat', 'null'}
 SEM_VALOR = '(sem informação na data)'
+TIPO_CONTROLE = "📜 Histórico do Controle (Headcount / Movimentação)"
+TIPO_LIVRE = "🧩 Relatório livre (People Hub + Performance)"
 
 
 # =============================================================================
@@ -529,6 +532,11 @@ def render_aba10():
         st.session_state.setdefault(chave, valor)
 
     st.header("Construção de Relatórios")
+    tipo = st.radio("Tipo de relatório", [TIPO_CONTROLE, TIPO_LIVRE], horizontal=True, key="tipo_relatorio_t10")
+    if tipo == TIPO_LIVRE:
+        render_relatorio_livre()
+        return
+
     st.info(
         "💡 **O que esta página faz?**\n"
         "Monta relatórios a partir do **histórico do Controle**: cada coluna mostra o valor que valia na data de "
