@@ -124,6 +124,15 @@ def _linhas_delete(df, colunas):
     return out.reset_index(drop=True)
 
 
+def _com_nomes(df, nomes, colunas):
+    """Cópia para conferência com o nome ao lado de cada código. colunas: {coluna_codigo: titulo_nome}."""
+    out = df.copy()
+    for col, titulo in colunas.items():
+        if col in out.columns:
+            out.insert(out.columns.get_loc(col) + 1, titulo, out[col].map(lambda c: nomes.get(_chave(c), '')))
+    return out
+
+
 # =============================================================================
 # CÁLCULO
 # =============================================================================
@@ -149,9 +158,12 @@ def calcular_cargos(dados):
     if col_reg and col_reg != 'position_code' and not regs_rem.empty:
         regs_rem['position_code'] = regs_rem[col_reg]
 
+    arq_regs = _linhas_delete(regs_rem, ['position_code', 'start', 'end', 'id'])
+    nome_cargo = dict(zip(cargos['_k'], cargos['name'].map(_codigo)))
     return {
-        'Cargos - 1. Registros': _linhas_delete(regs_rem, ['position_code', 'start', 'end', 'id']),
+        'Cargos - 1. Registros': arq_regs,
         'Cargos - 2. Instâncias': _linhas_delete(inutil, ['code', 'name', 'id']),
+        '_conf': {'Cargos - 1. Registros': _com_nomes(arq_regs, nome_cargo, {'position_code': 'position_name'})},
         '_total': len(cargos), '_inutil': len(inutil),
     }
 
@@ -201,10 +213,16 @@ def calcular_areas(dados):
          for k, f in sorted(mantidas.items())],
         columns=['Código', 'Área', 'É área pai de (exemplo)'])
 
+    arq_hier = _linhas_delete(hier_rem, ['area_code', 'parent_code', 'start', 'end', 'id'])
+    arq_regs = _linhas_delete(regs_rem, ['area_code', 'start', 'end', 'id'])
+    nomes = {k: _codigo(v) for k, v in nome_area.items()}
     return {
-        'Áreas - 1. Hierarquia': _linhas_delete(hier_rem, ['area_code', 'parent_code', 'start', 'end', 'id']),
-        'Áreas - 2. Registros': _linhas_delete(regs_rem, ['area_code', 'start', 'end', 'id']),
+        'Áreas - 1. Hierarquia': arq_hier,
+        'Áreas - 2. Registros': arq_regs,
         'Áreas - 3. Instâncias': _linhas_delete(inutil, ['code', 'name', 'id']),
+        '_conf': {'Áreas - 1. Hierarquia': _com_nomes(arq_hier, nomes, {'area_code': 'area_name',
+                                                                        'parent_code': 'parent_name'}),
+                  'Áreas - 2. Registros': _com_nomes(arq_regs, nomes, {'area_code': 'area_name'})},
         '_mantidas': df_mantidas, '_total': len(areas), '_inutil': len(inutil),
     }
 
@@ -296,10 +314,12 @@ def render_aba11():
                     else:
                         st.download_button("📥 Baixar (CSV)", data=df.to_csv(index=False, sep=',', encoding='utf-8-sig'),
                                            file_name=f"{tenant}_remover_{nome.lower().replace(' - ', '_').replace('. ', '_').replace(' ', '_')}.csv",
-                                           mime="text/csv", key=f"down_t11_{nome}")
+                                           mime="text/csv", key=f"down_t11_{nome}", on_click="ignore")
             with st.expander(f"👁️ Ver {titulo[2:].lower()} que serão removid{'a' if bloco == 'areas' else 'o'}s"):
                 st.dataframe(arquivos[[k for k in arquivos if 'Instâncias' in k][0]], hide_index=True, width='stretch')
-            planilhas.update({k: v for k, v in arquivos.items() if not v.empty})
+            # No Excel de conferência os registros e a hierarquia vão com o nome ao lado do código
+            conf = res[bloco].get('_conf', {})
+            planilhas.update({k: conf.get(k, v) for k, v in arquivos.items() if not v.empty})
         if bloco == 'areas' and not res['areas']['_mantidas'].empty:
             with st.expander(f"⚠️ Áreas inutilizadas mantidas por serem área pai ({len(res['areas']['_mantidas'])})"):
                 st.dataframe(res['areas']['_mantidas'], hide_index=True, width='stretch')
@@ -307,4 +327,5 @@ def render_aba11():
 
     if planilhas:
         st.download_button("📥 Baixar tudo para conferência (Excel)", data=gerar_excel_multi_abas(planilhas),
-                           file_name=f"{tenant}_remover_inutilizados.xlsx", mime=MIME_EXCEL, key="down_t11_excel")
+                           file_name=f"{tenant}_remover_inutilizados.xlsx", mime=MIME_EXCEL, key="down_t11_excel",
+                           on_click="ignore")
