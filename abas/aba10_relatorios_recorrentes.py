@@ -1,7 +1,7 @@
 """
 Relatórios recorrentes - modo da aba 10 (Construção de Relatórios).
 
-Relatórios prontos que enviamos todo mês para clientes específicos. Cada um reproduz o
+Relatórios prontos que enviamos com recorrência para clientes específicos. Cada um reproduz o
 notebook que era rodado à mão:
 
   - Acessos da Biolab (relatorio_acesso_auth): base exportada do Auth -> last_login, nome,
@@ -400,7 +400,7 @@ def render_somos():
 # TELA
 # =============================================================================
 def render_relatorios_recorrentes():
-    st.info("📅 Relatórios prontos que enviamos todo mês para clientes específicos. Escolha o relatório, "
+    st.info("📅 Relatórios prontos que enviamos com recorrência para clientes específicos. Escolha o relatório, "
             "preencha o que ele pede e baixe o Excel.")
     rel = st.radio("Relatório", RELATORIOS, key="rel_recorrente_t10")
     st.markdown(f"### {rel}")
