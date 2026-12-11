@@ -55,6 +55,7 @@ from abas.aba8_salarios import render_aba8
 from abas.aba9_hierarquia_areas import render_aba9
 from abas.aba10_construcao_relatorios import render_aba10
 from abas.aba11_remover_inutilizados import render_aba11
+from abas.aba12_relatorio_livre import render_aba12
 
 # Aplica o estilo Mindsight
 apply_style()
@@ -85,6 +86,7 @@ apply_style()
 #   t8_processed / t8_tenant / t8_resultado: validação de salários (resumo e tabelas)
 #   t9_processed / t9_tenant / t9_resultado: hierarquia de áreas (resumo, árvore e arquivos de importação)
 #   t11_processed / t11_tenant / t11_resultado: remoção de áreas e cargos inutilizados (arquivos de importação)
+#   t12_processed / t12_tenant / t12_resultado / t12_bruto / t12_rodadas: relatório livre (fontes montadas e rodadas do Performance)
 chaves_memoria = {
     't1_processed': False, 't1_df1': pd.DataFrame(), 't1_df2': pd.DataFrame(), 't1_len': 0, 't1_tenant': "", 't1_mod_verificados': [],
     't2_processed': False, 't2_df': pd.DataFrame(), 't2_tenant': "", 't2_msg': "", 't2_empty': False,
@@ -100,7 +102,8 @@ chaves_memoria = {
     't7_fora': pd.DataFrame(), 't7_resumo': pd.DataFrame(),
     't8_processed': False, 't8_tenant': "", 't8_resultado': {},
     't9_processed': False, 't9_tenant': "", 't9_resultado': {},
-    't11_processed': False, 't11_tenant': "", 't11_resultado': {}
+    't11_processed': False, 't11_tenant': "", 't11_resultado': {},
+    't12_processed': False, 't12_tenant': "", 't12_resultado': {}, 't12_bruto': {}, 't12_rodadas': []
 }
 
 for chave, valor in chaves_memoria.items():
@@ -155,6 +158,7 @@ paginas = {
     ],
     "Relatórios": [
         st.Page(render_aba10, title="Construção de Relatórios", icon="📊", url_path="construcao-relatorios"),
+        st.Page(render_aba12, title="Relatório Livre", icon="🧩", url_path="relatorio-livre"),
     ],
 }
 pagina = st.navigation(paginas, position="sidebar")
