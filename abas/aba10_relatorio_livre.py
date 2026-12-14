@@ -573,7 +573,7 @@ def buscar(tenant, token_hub, token_perf, fontes, rodadas, ignorar_mindsight, ba
         res['anotacoes'] = montar_anotacoes(pessoas, _api("as anotações do People Hub", 'get_hub_annotations_api', tenant, token_hub))
     if 'feedbacks' in fontes:
         avancar("Obtendo os feedbacks do People Hub...")
-        res['feedbacks'] = montar_feedbacks(pessoas, _api("os feedbacks do People Hub", 'get_hub_feedbacks_api', tenant, token_hub))
+        res['feedbacks'] = montar_feedbacks(pessoas, _api("os feedbacks do People Hub", 'buscar_feedbacks_hub', tenant, token_hub))
     for chave, (desc, funcao, colunas) in FONTES_SIMPLES.items():
         if chave in fontes:
             avancar(f"Obtendo {desc}...")

@@ -511,3 +511,43 @@ def montar_df_upload(df_base, coluna_acessos, incluir_motivo=False, coluna_nome=
     if incluir_motivo:
         df_upload['motivo_ajuste'] = df_base[coluna_motivo]
     return df_upload
+
+
+def buscar_feedbacks_hub(tenant, token, tentativas=3, timeout=300):
+    """
+    Feedbacks contínuos do People Hub, com mais paciência que get_hub_feedbacks_api.
+
+    O endpoint (people/get_all_employees/?expand=continuous_feedback) devolve todos os
+    funcionários com os feedbacks enviados, numa resposta pesada que em tenants grandes passa
+    do tempo limite da biblioteca. Aqui usamos o mesmo endpoint e o mesmo tamanho de página,
+    mas esperamos até `timeout` segundos e tentamos de novo se demorar demais.
+    """
+    url = (f"https://hub.mindsight.com.br/{tenant}/api/v1/people/get_all_employees/"
+           "?expand=continuous_feedback&page_size=5000&page=1")
+    headers = {"Authorization": f"Token {token}"}
+    enviados = []
+    while url:
+        for tentativa in range(1, tentativas + 1):
+            try:
+                resp = requests.get(url, headers=headers, timeout=timeout)
+                break
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+                if tentativa == tentativas:
+                    raise
+        resp.raise_for_status()
+        dados = resp.json()
+        pessoas = dados.get('results', []) if isinstance(dados, dict) else dados
+        for p in pessoas:
+            enviados.extend(((p.get('continuous_feedback') or {}).get('feedbacks_sent')) or [])
+        url = dados.get('next') if isinstance(dados, dict) else None
+
+    df = json_normalize([f for f in enviados if isinstance(f, dict)])
+    if df.empty:
+        return pd.DataFrame(columns=['id', 'description', 'category', 'created', 'local_competences',
+                                     'sender', 'sender.id', 'sender.name', 'sender.email',
+                                     'target', 'target.id', 'target.name', 'target.email'])
+    if 'id' in df.columns:
+        df = df.drop_duplicates(subset='id')
+    df['sender'] = df.get('sender.id')
+    df['target'] = df.get('target.id')
+    return df.reset_index(drop=True)

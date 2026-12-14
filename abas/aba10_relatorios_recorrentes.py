@@ -302,7 +302,7 @@ def buscar_somos(tenant, token):
     from mindsight_api_requests.main import get_dataframe_from_api
     funcionarios = chamar_api("o relatório de funcionários do People Hub", get_hub_relatorio_funcionarios_api, tenant, token)
     anot = chamar_api("as anotações do People Hub", get_hub_annotations_api, tenant, token)
-    fb = chamar_api("os feedbacks do People Hub", get_hub_feedbacks_api, tenant, token)
+    fb = chamar_api("os feedbacks do People Hub", buscar_feedbacks_hub, tenant, token)
     cats = chamar_api("as categorias de anotação do People Hub", get_dataframe_from_api, 'hub', tenant,
                       'annotation_categories', token)
     hier = chamar_api("a hierarquia de áreas do People Hub", get_hub_area_hierarchy_api, tenant, token)
