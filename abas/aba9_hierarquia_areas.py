@@ -14,7 +14,9 @@ Duas bases possíveis:
      (ex.: Empresa > Unidade > Área > Sub-área), sem limite de níveis.
        - O colaborador é encontrado no Controle primeiro pelo CPF, depois pelo e-mail e por
          fim pelo nome (sem acentos, maiúsculo, sem espaços sobrando). Quando a chave bate
-         com mais de um funcionário, tenta a próxima; se nada resolver, vira aviso.
+         com mais de um funcionário, tenta a próxima; se nada resolver, a tela mostra os
+         cadastros possíveis (nome, código, ativo/inativo, e-mail) para o usuário escolher.
+         Se só um deles está ativo, ele já vem escolhido. Sem cadastro: vira aviso.
        - Funcionários do Controle que não estão na planilha ficam intactos.
        - O 1º nível é a raiz: se uma linha vier sem ele e a planilha tiver uma raiz só,
          ela é usada.
@@ -30,8 +32,9 @@ Regras comuns:
       2) se ainda não couber, o último também é abreviado: 3 letras por palavra, sem
          DE/DA/DO/E... (MOD - TAM - ENG - ENG ALI);
       3) em último caso, é cortado em 50.
-    Código que já existe no Controle ou em outra área nova ganha sufixo -2, -3...
-    (uma área com mesmo nome fora desta hierarquia vira uma área nova).
+    Código que já existe no Controle: a área existente é reaproveitada (não é criada de novo)
+    e só a área pai dela é atualizada: pelo id em "todas as áreas"; fechando hoje e abrindo
+    outra em "só a atual". Código repetido entre áreas novas ganha sufixo -2, -3...
   - Atualização dos funcionários (uma opção ou outra):
        - Todas as áreas: os vínculos de área atuais E antigos passam a apontar para a
          nova área (o registro é atualizado pelo id, sem fechar nada);
@@ -241,7 +244,7 @@ CONSULTAS = {
     'funcionarios': ("os funcionários do Controle", get_controle_employees_api, ['employee_code']),
 }
 CONSULTAS_SISTEMA = ['registros', 'empresas', 'filiais', 'areas', 'areas_pai', 'areas_func']
-CONSULTAS_PLANILHA = ['funcionarios', 'areas', 'areas_func']
+CONSULTAS_PLANILHA = ['funcionarios', 'registros', 'areas', 'areas_pai', 'areas_func']
 
 
 def _buscar_dados(tenant, token, bar, chaves):
@@ -345,21 +348,41 @@ def _linhas_sistema(dados, niveis, modo, hoje):
 # MONTAGEM: BASE = PLANILHA
 # =============================================================================
 def _indice_unico(series_chave, series_codigo):
-    """{chave: employee_code} só para chaves de um único funcionário; e o conjunto das ambíguas."""
+    """{chave: employee_code} só para chaves de um único funcionário; e {chave: códigos} das ambíguas."""
     grupos = {}
     for chave, cod in zip(series_chave, series_codigo):
         if chave:
             grupos.setdefault(chave, set()).add(cod)
     unicos = {k: next(iter(v)) for k, v in grupos.items() if len(v) == 1}
-    ambiguos = {k for k, v in grupos.items() if len(v) > 1}
+    ambiguos = {k: v for k, v in grupos.items() if len(v) > 1}
     return unicos, ambiguos
 
 
-def mapear_funcionarios(planilha, funcionarios, col_cpf, col_email, col_nome):
+def situacao_funcionarios(registros, hoje):
+    """{employee_code: 'Ativo' | 'Inativo desde AAAA-MM-DD'} pelos registros de funcionário."""
+    if registros is None or registros.empty or 'employee_code' not in registros.columns:
+        return {}
+    reg = registros.copy()
+    reg['employee_code'] = reg['employee_code'].map(_codigo)
+    reg['_end'] = reg['end'].map(_data) if 'end' in reg.columns else ''
+    situacao = {}
+    for cod, g in reg.groupby('employee_code'):
+        fins = list(g['_end'])
+        if any(f == '' or f >= hoje for f in fins):
+            situacao[cod] = 'Ativo'
+        else:
+            situacao[cod] = f"Inativo desde {max(fins)}"
+    return situacao
+
+
+def mapear_funcionarios(planilha, funcionarios, col_cpf, col_email, col_nome, escolhas=None):
     """
     Encontra o employee_code de cada linha da planilha: CPF -> e-mail -> nome.
+    Quando uma chave bate com mais de um funcionário e nenhuma outra resolve, a linha fica pendente
+    com os candidatos em '_candidatos'; `escolhas` ({índice da linha: employee_code}) resolve essas linhas.
     Devolve a planilha com as colunas 'employee_code', 'Encontrado por' e 'Funcionário no Controle'.
     """
+    escolhas = escolhas or {}
     func = funcionarios.copy()
     func['employee_code'] = func['employee_code'].map(_codigo)
     func = func[func['employee_code'] != '']
@@ -380,9 +403,9 @@ def mapear_funcionarios(planilha, funcionarios, col_cpf, col_email, col_nome):
                   ('E-mail', col_email, _chave_email, idx_email),
                   ('Nome', col_nome, _chave_nome, idx_nome)]
 
-    codigos, formas, motivos = [], [], []
-    for _, linha in planilha.iterrows():
-        achado, forma, motivo = '', '', []
+    codigos, formas, motivos, lista_candidatos = [], [], [], []
+    for idx, linha in planilha.iterrows():
+        achado, forma, motivo, candidatos = '', '', [], None
         for rotulo, coluna, normalizar, (unicos, ambiguos) in tentativas:
             if not coluna:
                 continue
@@ -392,23 +415,68 @@ def mapear_funcionarios(planilha, funcionarios, col_cpf, col_email, col_nome):
             if chave in unicos:
                 achado, forma = unicos[chave], rotulo
                 break
-            motivo.append(f"{rotulo} com mais de um funcionário" if chave in ambiguos else f"{rotulo} não encontrado")
+            if chave in ambiguos:
+                grupo = ambiguos[chave]
+                # Junta as pistas: candidatos que batem em todas as chaves ambíguas
+                candidatos = set(grupo) if candidatos is None else (candidatos & grupo or candidatos)
+                motivo.append(f"{rotulo} com mais de um funcionário")
+            else:
+                motivo.append(f"{rotulo} não encontrado")
+        candidatos = sorted(candidatos) if (candidatos and not achado) else []
+        if candidatos and escolhas.get(idx) in candidatos:
+            achado, forma = escolhas[idx], 'Escolha manual'
+        elif candidatos:
+            motivo.append('escolha o cadastro certo na seção de colaboradores com mais de um cadastro')
         codigos.append(achado)
         formas.append(forma)
         motivos.append('; '.join(motivo) if not achado else '')
+        lista_candidatos.append(candidatos)
     saida = planilha.copy()
     saida['employee_code'] = codigos
     saida['Encontrado por'] = formas
     saida['Funcionário no Controle'] = [nome_por_codigo.get(c, '') for c in codigos]
     saida['_motivo'] = [m or 'Sem CPF, e-mail ou nome preenchido' for m in motivos]
+    saida['_candidatos'] = lista_candidatos
     return saida
 
 
-def _linhas_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje):
+def candidatos_pendentes(mapa, funcionarios, situacao):
+    """
+    Linhas com mais de um cadastro possível: [(índice, linha no Excel, [(employee_code, descrição)], sugestão)].
+    A sugestão é o único candidato ativo, quando houver só um.
+    """
+    func = funcionarios.copy()
+    func['employee_code'] = func['employee_code'].map(_codigo)
+    info = {}
+    for _, f in func.iterrows():
+        email = ''
+        for col in ['email', 'user.email', 'user.username']:
+            if col in func.columns and _codigo(f[col]):
+                email = _codigo(f[col])
+                break
+        info[f['employee_code']] = (_texto(f['name']) if 'name' in func.columns else '', email)
+    pendentes = []
+    for idx, linha in mapa.iterrows():
+        cands = linha['_candidatos']
+        if not cands:
+            continue
+        opcoes = []
+        for cod in cands:
+            nome, email = info.get(cod, ('', ''))
+            partes = [nome or '(sem nome)', f"código {cod}", situacao.get(cod, 'Sem registro de funcionário')]
+            if email:
+                partes.append(email)
+            opcoes.append((cod, ' · '.join(partes)))
+        ativos = [c for c in cands if situacao.get(c) == 'Ativo']
+        pendentes.append((idx, idx + 2, opcoes, ativos[0] if len(ativos) == 1 else ''))
+    return pendentes
+
+
+def _linhas_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje, escolhas=None):
     """Caminho de cada vínculo a partir da planilha (uma linha por colaborador)."""
     func = dados['funcionarios']
     ignorar = _mindsight(func)
-    mapa = mapear_funcionarios(planilha, func, col_cpf, col_email, col_nome)
+    mapa = mapear_funcionarios(planilha, func, col_cpf, col_email, col_nome, escolhas)
 
     areas = dados['areas']
     nome_area = dict(zip(areas['code'].map(_codigo), areas['name'].map(_texto)))
@@ -472,10 +540,37 @@ def _linhas_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome,
 # =============================================================================
 # SAÍDA (comum aos dois modos)
 # =============================================================================
-def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, qtd_vinculos, qtd_func, extras=None):
-    """Nós da hierarquia, códigos, arquivos de importação e conferência."""
-    codigos_existentes = {_chave(c) for c in areas_controle['code'] if _codigo(c)}
-    nomes_existentes = {_chave(n): _codigo(c) for n, c in zip(areas_controle['name'], areas_controle['code'])}
+def _relacoes_pai_abertas(areas_pai):
+    """{código da área (chave): relação de área pai em aberto mais recente} no Controle."""
+    if areas_pai is None or areas_pai.empty or not {'area_code', 'parent_code'}.issubset(areas_pai.columns):
+        return {}
+    pais = areas_pai.copy()
+    pais['_area'] = pais['area_code'].map(_codigo)
+    pais['_pai'] = pais['parent_code'].map(_codigo)
+    pais['_id'] = pais['id'].map(_codigo) if 'id' in pais.columns else ''
+    pais['_start'] = pais['start'].map(_data) if 'start' in pais.columns else ''
+    pais['_end'] = pais['end'].map(_data) if 'end' in pais.columns else ''
+    pais = pais[pais['_end'] == ''].sort_values('_start', ascending=False)
+    abertas = {}
+    for _, p in pais.iterrows():
+        abertas.setdefault(_chave(p['_area']), {'id': p['_id'], 'parent_code': p['_pai'], 'start': p['_start']})
+    return abertas
+
+
+def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, qtd_vinculos, qtd_func,
+                extras=None, areas_pai=None):
+    """
+    Nós da hierarquia, códigos, arquivos de importação e conferência.
+    Área cujo código já existe no Controle é reaproveitada: não é criada de novo e só a área pai dela
+    é atualizada (pelo id em "todas as áreas"; fechando hoje e abrindo outra em "só a atual").
+    """
+    codigo_real = {}
+    nome_real = {}
+    for c, n in zip(areas_controle['code'], areas_controle['name']):
+        if _codigo(c):
+            codigo_real.setdefault(_chave(c), _codigo(c))
+            nome_real.setdefault(_chave(c), _texto(n))
+    pai_aberto = _relacoes_pai_abertas(areas_pai)
 
     # --- Nós (cada trecho de caminho) ---
     nos, tipo_no = {}, {}
@@ -490,33 +585,69 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
         caminhos_por_valor.setdefault(_chave(caminho[-1]), set()).add(caminho)
 
     ordenados = sorted(nos, key=lambda c: (len(c), [_chave(x) for x in c]))
-    usados = set(codigos_existentes)
+    usados = set(codigo_real)          # códigos que uma área NOVA não pode usar
+    reaproveitados = set()             # códigos existentes já usados por um nó
     for caminho in ordenados:
         repetido = len(caminhos_por_valor[_chave(caminho[-1])]) > 1
         nome = SEPARADOR_NOME.join(caminho) if repetido else caminho[-1]
         base = _codigo_area(nome, caminho)
+        if _chave(base) in codigo_real and _chave(base) not in reaproveitados:
+            reaproveitados.add(_chave(base))
+            nos[caminho] = {'code': codigo_real[_chave(base)], 'name': nome, 'nivel': len(caminho), 'existe': True}
+            continue
         codigo = _codigo_unico(base, usados)
-        nos[caminho] = {'code': codigo, 'name': nome, 'nivel': len(caminho)}
+        nos[caminho] = {'code': codigo, 'name': nome, 'nivel': len(caminho), 'existe': False}
         if codigo != base:
-            motivo = 'já existe no Controle' if _chave(base) in codigos_existentes else 'repetido entre as áreas novas'
-            avisos.append(('', '', codigo, f"Código {base} {motivo}: a área {nome} ficou com o código {codigo}"))
+            avisos.append(('', '', codigo, f"Código {base} já usado por outra área desta hierarquia: "
+                                           f"a área {nome} ficou com o código {codigo}"))
 
-    # --- Arquivos de importação ---
-    df_areas = pd.DataFrame([{'id': '', 'code': nos[c]['code'], 'name': nos[c]['name']} for c in ordenados],
+    novos = [c for c in ordenados if not nos[c]['existe']]
+
+    # --- Arquivos de importação: áreas e registros só das áreas novas ---
+    df_areas = pd.DataFrame([{'id': '', 'code': nos[c]['code'], 'name': nos[c]['name']} for c in novos],
                             columns=['id', 'code', 'name'])
     df_registros = pd.DataFrame([{'id': '', 'area_code': nos[c]['code'], 'start': INICIO_PADRAO, 'end': ''}
-                                 for c in ordenados], columns=['id', 'area_code', 'start', 'end'])
-    df_pais = pd.DataFrame([{'id': '', 'area_code': nos[c]['code'], 'parent_code': nos[c[:-1]]['code'],
-                             'start': INICIO_PADRAO, 'end': ''}
-                            for c in ordenados if len(c) > 1],
-                           columns=['id', 'area_code', 'parent_code', 'start', 'end'])
+                                 for c in novos], columns=['id', 'area_code', 'start', 'end'])
 
+    # --- Áreas pai ---
+    pais_rows = []
+    for c in ordenados:
+        n = nos[c]
+        atual = pai_aberto.get(_chave(n['code'])) if n['existe'] else None
+        if len(c) == 1:
+            if atual:
+                avisos.append(('', '', n['code'], f"A área raiz {n['code']} já existe e tem a área pai "
+                                                  f"{atual['parent_code']} no Controle. Ela não foi alterada."))
+            continue
+        novo_pai = nos[c[:-1]]['code']
+        if not atual:
+            pais_rows.append({'id': '', 'area_code': n['code'], 'parent_code': novo_pai,
+                              'start': INICIO_PADRAO, 'end': '',
+                              'Ação': 'Criar área pai' if not n['existe'] else 'Criar área pai (área já existente)'})
+        elif _chave(atual['parent_code']) == _chave(novo_pai):
+            continue  # já está com o pai certo
+        elif modo == MODO_TODAS or not atual['start'] or atual['start'] >= hoje:
+            pais_rows.append({'id': atual['id'], 'area_code': n['code'], 'parent_code': novo_pai,
+                              'start': atual['start'] or INICIO_PADRAO, 'end': '',
+                              'Ação': f"Atualizar área pai (era {atual['parent_code']})"})
+        else:
+            pais_rows.append({'id': atual['id'], 'area_code': n['code'], 'parent_code': atual['parent_code'],
+                              'start': atual['start'], 'end': hoje, 'Ação': 'Fechar área pai atual'})
+            pais_rows.append({'id': '', 'area_code': n['code'], 'parent_code': novo_pai,
+                              'start': hoje, 'end': '', 'Ação': 'Abrir nova área pai'})
+    df_pais_conf = pd.DataFrame(pais_rows, columns=['id', 'area_code', 'parent_code', 'start', 'end', 'Ação'])
+    df_pais = df_pais_conf.drop(columns=['Ação'])
+
+    # --- Áreas dos funcionários ---
     func_rows = []
+    sem_mudanca = 0
     for linha in linhas:
         novo = nos[linha['caminho']]['code']
         if linha.get('novo'):
             func_rows.append({'employee_code': linha['employee_code'], 'area_code': novo,
                               'start': hoje, 'end': '', 'id': '', 'Ação': 'Abrir vínculo na nova área'})
+        elif _chave(linha['area_code_antigo']) == _chave(novo):
+            sem_mudanca += 1  # o vínculo já está nessa área
         elif modo == MODO_TODAS:
             func_rows.append({'employee_code': linha['employee_code'], 'area_code': novo,
                               'start': linha['start'], 'end': linha['end'], 'id': linha['id_vinculo'],
@@ -562,14 +693,15 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
     df_arvore = pd.DataFrame([{
         'Nível': nos[c]['nivel'],
         'Tipo': tipo_no[c],
+        'Situação': 'Já existe (reaproveitada)' if nos[c]['existe'] else 'Nova',
         'Nome': nos[c]['name'],
         'Código': nos[c]['code'],
+        'Nome atual no Controle': nome_real.get(_chave(nos[c]['code']), '') if nos[c]['existe'] else '',
         'Área pai (nome)': nos[c[:-1]]['name'] if len(c) > 1 else '',
         'Área pai (código)': nos[c[:-1]]['code'] if len(c) > 1 else '',
         'Caminho': ' > '.join(c),
         'Funcionários na área': len(func_direto.get(c, ())),
         'Funcionários na área e abaixo': len(func_total[c]),
-        'Nome já existe no Controle (código)': nomes_existentes.get(_chave(nos[c]['name']), ''),
     } for c in ordenados])
 
     df_avisos = pd.DataFrame(avisos, columns=['employee_code', 'Colaborador', 'Área (código)', 'Aviso']).drop_duplicates()
@@ -579,30 +711,32 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
         ('Atualização dos funcionários', 'Todas as áreas (atuais e antigas)' if modo == MODO_TODAS
          else f'Só a área atual (fecha e abre em {hoje})'),
         *(extras or []),
-        ('Vínculos de área atualizados', qtd_vinculos),
+        ('Vínculos de área analisados', qtd_vinculos),
+        ('Vínculos que já estão na área certa (sem alteração)', sem_mudanca),
         ('Funcionários envolvidos', qtd_func),
+        ('Áreas na hierarquia', len(ordenados)),
         ('Áreas novas', len(df_areas)),
-        ('Relações de área pai', len(df_pais)),
-        ('Áreas novas com nome igual a uma área que já existe',
-         int((df_arvore['Nome já existe no Controle (código)'] != '').sum()) if not df_arvore.empty else 0),
+        ('Áreas que já existem (reaproveitadas)', len(ordenados) - len(novos)),
+        ('Linhas no arquivo de áreas pai', len(df_pais)),
         ('Linhas no arquivo de áreas dos funcionários', len(df_func)),
         ('Avisos', len(df_avisos)),
     ]
     resumo = pd.DataFrame(resumo, columns=['Item', 'Valor'])
     resumo['Valor'] = resumo['Valor'].astype(str)
 
-    arvore = {'nos': {c: {**nos[c], 'direto': len(func_direto.get(c, ())), 'total': len(func_total[c])}
-                      for c in ordenados}}
+    arvore_nos = {c: {**nos[c], 'direto': len(func_direto.get(c, ())), 'total': len(func_total[c])}
+                  for c in ordenados}
 
     return {
         'resumo': resumo,
         'areas': df_areas,
         'registros': df_registros,
         'pais': df_pais,
+        'pais_conf': df_pais_conf,
         'funcionarios': df_func,
         'funcionarios_conf': df_func_conf,
         'arvore': df_arvore,
-        'arvore_nos': arvore['nos'],
+        'arvore_nos': arvore_nos,
         'mapa': df_mapa,
         'avisos': df_avisos,
     }
@@ -611,17 +745,21 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
 def montar_hierarquia(dados, niveis, modo, hoje):
     """Base = dados do sistema. niveis: dimensões do 1º ao último (ex.: [EMPRESA, FILIAL, ÁREA PAI, ÁREA])."""
     linhas, avisos, nome_func, qtd_vinc, qtd_func = _linhas_sistema(dados, niveis, modo, hoje)
-    return gerar_saida(linhas, avisos, nome_func, dados['areas'], niveis, modo, hoje, qtd_vinc, qtd_func)
+    return gerar_saida(linhas, avisos, nome_func, dados['areas'], niveis, modo, hoje, qtd_vinc, qtd_func,
+                       areas_pai=dados.get('areas_pai'))
 
 
-def montar_hierarquia_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje):
-    """Base = planilha. cols_niveis: colunas da planilha do 1º ao último nível."""
+def montar_hierarquia_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje,
+                               escolhas=None):
+    """Base = planilha. cols_niveis: colunas da planilha do 1º ao último nível.
+    escolhas: {índice da linha: employee_code} para colaboradores com mais de um cadastro."""
     linhas, avisos, nome_func, qtd_vinc, qtd_func, resumo_mapa, mapa = _linhas_planilha(
-        dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje)
+        dados, planilha, cols_niveis, col_cpf, col_email, col_nome, modo, hoje, escolhas)
     extras = [('Linhas da planilha', len(planilha))] + \
              [(f"Colaboradores encontrados por {k}" if k != 'Não encontrado' else 'Colaboradores não encontrados', v)
               for k, v in resumo_mapa.items()]
-    res = gerar_saida(linhas, avisos, nome_func, dados['areas'], cols_niveis, modo, hoje, qtd_vinc, qtd_func, extras)
+    res = gerar_saida(linhas, avisos, nome_func, dados['areas'], cols_niveis, modo, hoje, qtd_vinc, qtd_func,
+                      extras, areas_pai=dados.get('areas_pai'))
     colunas_mapa = [c for c in [col_nome, col_cpf, col_email] if c] + \
                    ['employee_code', 'Encontrado por', 'Funcionário no Controle']
     res['identificacao'] = mapa[colunas_mapa].rename(columns={'employee_code': 'employee_code encontrado'})
@@ -642,7 +780,8 @@ def html_arvore(nos):
         aberto = ' open' if profundidade == 0 else ''
         etiqueta = (f"<b>{html.escape(n['name'])}</b> "
                     f"<span class='cod'>{html.escape(n['code'])}</span> "
-                    f"<span class='qtd'>{n['total']} func.</span>")
+                    f"<span class='qtd'>{n['total']} func.</span>"
+                    + ("<span class='existe'>já existe</span>" if n.get('existe') else ''))
         if c not in filhos:
             return f"<div class='folha'>{etiqueta}</div>"
         corpo = ''.join(_no(f, profundidade + 1) for f in filhos[c])
@@ -657,6 +796,7 @@ def html_arvore(nos):
       .folha {{ padding: 3px 0 3px 16px; }}
       .cod {{ color: #666; font-family: monospace; font-size: 12px; margin-left: 6px; }}
       .qtd {{ background: #eef3fb; color: #1f4e8c; border-radius: 8px; padding: 0 6px; font-size: 12px; margin-left: 6px; }}
+      .existe {{ background: #fff4e0; color: #8a5a00; border-radius: 8px; padding: 0 6px; font-size: 12px; margin-left: 6px; }}
     </style>
     <div>{corpo}</div>
     """
@@ -752,8 +892,35 @@ def _config_planilha():
     return planilha, cols_niveis, col_cpf, col_email, col_nome
 
 
+def _escolher_cadastros(dados, planilha, col_cpf, col_email, col_nome, hoje):
+    """Mostra os colaboradores com mais de um cadastro possível e devolve {índice da linha: employee_code}."""
+    mapa = mapear_funcionarios(planilha, dados['funcionarios'], col_cpf, col_email, col_nome)
+    situacao = situacao_funcionarios(dados.get('registros'), hoje)
+    pendentes = candidatos_pendentes(mapa, dados['funcionarios'], situacao)
+    if not pendentes:
+        return {}
+    st.write(f"### 👤 Colaboradores com mais de um cadastro ({len(pendentes)})")
+    st.caption("O CPF, o e-mail ou o nome dessas linhas bate com mais de um funcionário no Controle. Escolha o "
+               "cadastro certo. Quando só um deles está ativo, ele já vem marcado. Linhas sem escolha não "
+               "são atualizadas.")
+    escolhas = {}
+    for idx, n_linha, opcoes, sugestao in pendentes:
+        linha = planilha.loc[idx]
+        partes = [_texto(linha[c]) for c in [col_nome, col_cpf, col_email] if c and _texto(linha[c])]
+        rotulos = {'': '(não atualizar este colaborador)', **dict(opcoes)}
+        valores = list(rotulos)
+        chave = f"esc_t9_{idx}"
+        if chave not in st.session_state:
+            st.session_state[chave] = sugestao
+        escolha = st.selectbox(f"Linha {n_linha}: {' · '.join(partes)}", valores,
+                               format_func=rotulos.get, key=chave)
+        if escolha:
+            escolhas[idx] = escolha
+    return escolhas
+
+
 def render_aba9():
-    for chave, valor in {'t9_processed': False, 't9_tenant': "", 't9_resultado': {}}.items():
+    for chave, valor in {'t9_processed': False, 't9_tenant': "", 't9_resultado': {}, 't9_params': {}}.items():
         st.session_state.setdefault(chave, valor)
 
     st.header("Criação de Hierarquia de Áreas")
@@ -768,7 +935,10 @@ def render_aba9():
         "da hierarquia; quando aparece em caminhos diferentes, recebe o caminho completo, como "
         "`MODIRUM GESPI - TAMOIOS - ENGENHARIA`.\n\n"
         "🔤 **Código:** o próprio nome da área. Acima de 50 caracteres ele é abreviado "
-        "(ex.: `MOD - TAM - ENG - ENGENHARIA DE ALIMENTOS`) e, se já existir, ganha `-2`, `-3`...\n\n"
+        "(ex.: `MOD - TAM - ENG - ENGENHARIA DE ALIMENTOS`). Se o código **já existe** no Controle, a área "
+        "existente é reaproveitada e só a área pai dela é atualizada.\n\n"
+        "👤 **Planilha:** quando um colaborador tem mais de um cadastro (ex.: um ativo e um inativo), você "
+        "escolhe qual usar.\n\n"
         "🚫 Funcionários da Mindsight são desconsiderados."
     )
 
@@ -805,13 +975,13 @@ def render_aba9():
                 chaves = CONSULTAS_PLANILHA if usar_planilha else CONSULTAS_SISTEMA
                 dados = _buscar_dados(tenant_t9.strip(), token_controle_t9.strip(), bar, chaves)
                 bar.progress(90, text="Montando a hierarquia...")
-                if usar_planilha:
-                    planilha, cols_niveis, col_cpf, col_email, col_nome = config
-                    resultado = montar_hierarquia_planilha(dados, planilha, cols_niveis, col_cpf, col_email,
-                                                           col_nome, modo, hoje)
-                else:
-                    resultado = montar_hierarquia(dados, config, modo, hoje)
-                st.session_state.t9_resultado = resultado
+                # Escolhas de cadastro de uma geração anterior não valem mais
+                for k in [k for k in st.session_state if str(k).startswith('esc_t9_')]:
+                    del st.session_state[k]
+                st.session_state.t9_params = {'planilha': usar_planilha, 'config': config, 'modo': modo,
+                                              'hoje': hoje, 'dados': dados}
+                if not usar_planilha:
+                    st.session_state.t9_resultado = montar_hierarquia(dados, config, modo, hoje)
                 st.session_state.t9_tenant = tenant_t9.strip()
                 st.session_state.t9_processed = True
                 bar.progress(100, text="Concluído!")
@@ -820,11 +990,22 @@ def render_aba9():
                 bar.empty()
                 st.error(f"Erro ao montar a hierarquia: {e}")
 
-    if not st.session_state.t9_processed:
+    if not st.session_state.t9_processed or not st.session_state.t9_params:
         return
 
-    res = st.session_state.t9_resultado
-    tenant = st.session_state.t9_tenant
+    params = st.session_state.t9_params
+    if params['planilha']:
+        planilha, cols_niveis, col_cpf, col_email, col_nome = params['config']
+        dados = params['dados']
+        escolhas = _escolher_cadastros(dados, planilha, col_cpf, col_email, col_nome, params['hoje'])
+        try:
+            res = montar_hierarquia_planilha(dados, planilha, cols_niveis, col_cpf, col_email, col_nome,
+                                             params['modo'], params['hoje'], escolhas)
+        except Exception as e:
+            st.error(f"Erro ao montar a hierarquia: {e}")
+            return
+    else:
+        tenant = st.session_state.t9_tenant
     st.write("### Resumo")
     st.dataframe(res['resumo'], width='stretch', hide_index=True)
 
@@ -839,8 +1020,8 @@ def render_aba9():
     altura = min(700, 120 + 26 * len([c for c in res['arvore_nos'] if len(c) <= 2]))
     components.html(html_arvore(res['arvore_nos']), height=altura, scrolling=True)
     with st.expander("Ver a hierarquia em tabela"):
-        st.caption("A última coluna mostra quando já existe no Controle uma área com o mesmo nome. Ela continua "
-                   "existindo: a área desta hierarquia é uma área nova e só os vínculos dos funcionários mudam.")
+        st.caption("Áreas com situação 'Já existe' são reaproveitadas: não são criadas de novo, só a área pai "
+                   "delas é atualizada (veja o arquivo 3).")
         st.dataframe(res['arvore'], width='stretch', hide_index=True)
 
     if 'identificacao' in res:
@@ -872,7 +1053,7 @@ def render_aba9():
         'Resumo': res['resumo'],
         '1 Áreas': res['areas'],
         '2 Registros de área': res['registros'],
-        '3 Áreas pai': res['pais'],
+        '3 Áreas pai': res['pais_conf'],
         '4 Áreas dos funcionários': res['funcionarios_conf'],
         'Nova hierarquia': res['arvore'],
         'De para dos vínculos': res['mapa'],
