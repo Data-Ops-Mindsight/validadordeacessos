@@ -1005,7 +1005,8 @@ def render_aba9():
             st.error(f"Erro ao montar a hierarquia: {e}")
             return
     else:
-        tenant = st.session_state.t9_tenant
+        res = st.session_state.t9_resultado
+    tenant = st.session_state.t9_tenant
     st.write("### Resumo")
     st.dataframe(res['resumo'], width='stretch', hide_index=True)
 
@@ -1018,7 +1019,10 @@ def render_aba9():
     st.write(f"### 🌳 Nova hierarquia ({len(res['arvore'])} áreas)")
     st.caption("Clique em uma área para abrir as de baixo. O número mostra os funcionários da área e das áreas abaixo dela.")
     altura = min(700, 120 + 26 * len([c for c in res['arvore_nos'] if len(c) <= 2]))
-    components.html(html_arvore(res['arvore_nos']), height=altura, scrolling=True)
+    if hasattr(st, 'iframe'):  # Streamlit novo (components.v1.html está sendo descontinuado)
+        st.iframe(html_arvore(res['arvore_nos']), height=altura)
+    else:
+        components.html(html_arvore(res['arvore_nos']), height=altura, scrolling=True)
     with st.expander("Ver a hierarquia em tabela"):
         st.caption("Áreas com situação 'Já existe' são reaproveitadas: não são criadas de novo, só a área pai "
                    "delas é atualizada (veja o arquivo 3).")
