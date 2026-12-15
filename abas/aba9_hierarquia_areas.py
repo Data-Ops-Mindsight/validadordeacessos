@@ -32,9 +32,10 @@ Regras comuns:
       2) se ainda não couber, o último também é abreviado: 3 letras por palavra, sem
          DE/DA/DO/E... (MOD - TAM - ENG - ENG ALI);
       3) em último caso, é cortado em 50.
-    Código que já existe no Controle: a área existente é reaproveitada (não é criada de novo)
-    e só a área pai dela é atualizada: pelo id em "todas as áreas"; fechando hoje e abrindo
-    outra em "só a atual". Código repetido entre áreas novas ganha sufixo -2, -3...
+    Área que já existe no Controle: se UMA única área bate pelo código ou pelo nome (sem acento,
+    maiúsculo), ela é reaproveitada (não é criada de novo) e só a área pai dela é atualizada: pelo id em "todas as áreas"; fechando hoje e abrindo
+    outra em "só a atual". Se mais de uma área bate (ex.: três COMERCIAL), é criada uma área
+    nova que junta os funcionários delas; código já usado ganha sufixo -2, -3...
   - Atualização dos funcionários (uma opção ou outra):
        - Todas as áreas: os vínculos de área atuais E antigos passam a apontar para a
          nova área (o registro é atualizado pelo id, sem fechar nada);
@@ -561,7 +562,7 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
                 extras=None, areas_pai=None):
     """
     Nós da hierarquia, códigos, arquivos de importação e conferência.
-    Área cujo código já existe no Controle é reaproveitada: não é criada de novo e só a área pai dela
+    Área que bate com UMA única área do Controle (código ou nome) é reaproveitada: não é criada de novo e só a área pai dela
     é atualizada (pelo id em "todas as áreas"; fechando hoje e abrindo outra em "só a atual").
     """
     codigo_real = {}
@@ -585,20 +586,35 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
         caminhos_por_valor.setdefault(_chave(caminho[-1]), set()).add(caminho)
 
     ordenados = sorted(nos, key=lambda c: (len(c), [_chave(x) for x in c]))
+    # Áreas do Controle por código e por nome (nome sem acento/maiúsc.), para achar a área já existente
+    areas_por_codigo, areas_por_nome = {}, {}
+    for c, n in zip(areas_controle['code'], areas_controle['name']):
+        if _codigo(c):
+            areas_por_codigo.setdefault(_chave(c), set()).add(_codigo(c))
+            if _chave_nome(n):
+                areas_por_nome.setdefault(_chave_nome(n), set()).add(_codigo(c))
+
     usados = set(codigo_real)          # códigos que uma área NOVA não pode usar
     reaproveitados = set()             # códigos existentes já usados por um nó
     for caminho in ordenados:
         repetido = len(caminhos_por_valor[_chave(caminho[-1])]) > 1
         nome = SEPARADOR_NOME.join(caminho) if repetido else caminho[-1]
         base = _codigo_area(nome, caminho)
-        if _chave(base) in codigo_real and _chave(base) not in reaproveitados:
-            reaproveitados.add(_chave(base))
-            nos[caminho] = {'code': codigo_real[_chave(base)], 'name': nome, 'nivel': len(caminho), 'existe': True}
+        # Reaproveita só quando UMA única área do Controle bate pelo código ou pelo nome
+        iguais = areas_por_codigo.get(_chave(base), set()) | areas_por_nome.get(_chave_nome(nome), set())
+        if len(iguais) == 1 and _chave(next(iter(iguais))) not in reaproveitados:
+            existente = next(iter(iguais))
+            reaproveitados.add(_chave(existente))
+            nos[caminho] = {'code': existente, 'name': nome, 'nivel': len(caminho), 'existe': True}
             continue
         codigo = _codigo_unico(base, usados)
         nos[caminho] = {'code': codigo, 'name': nome, 'nivel': len(caminho), 'existe': False}
-        if codigo != base:
-            avisos.append(('', '', codigo, f"Código {base} já usado por outra área desta hierarquia: "
+        if len(iguais) > 1:
+            avisos.append(('', '', codigo, f"Já existem {len(iguais)} áreas no Controle com o nome ou código "
+                                           f"{nome} ({', '.join(sorted(iguais))}): foi criada a área nova "
+                                           f"{codigo}, que junta os funcionários delas"))
+        elif codigo != base:
+            avisos.append(('', '', codigo, f"Código {base} já usado por outra área: "
                                            f"a área {nome} ficou com o código {codigo}"))
 
     novos = [c for c in ordenados if not nos[c]['existe']]
@@ -935,8 +951,9 @@ def render_aba9():
         "da hierarquia; quando aparece em caminhos diferentes, recebe o caminho completo, como "
         "`MODIRUM GESPI - TAMOIOS - ENGENHARIA`.\n\n"
         "🔤 **Código:** o próprio nome da área. Acima de 50 caracteres ele é abreviado "
-        "(ex.: `MOD - TAM - ENG - ENGENHARIA DE ALIMENTOS`). Se o código **já existe** no Controle, a área "
-        "existente é reaproveitada e só a área pai dela é atualizada.\n\n"
+        "(ex.: `MOD - TAM - ENG - ENGENHARIA DE ALIMENTOS`). Se **uma única** área do Controle tem o "
+        "mesmo código ou o mesmo nome, ela é reaproveitada e só a área pai dela é atualizada. Se houver mais de "
+        "uma (ex.: três COMERCIAL), é criada uma área nova e o código ganha `-2`, `-3`...\n\n"
         "👤 **Planilha:** quando um colaborador tem mais de um cadastro (ex.: um ativo e um inativo), você "
         "escolhe qual usar.\n\n"
         "🚫 Funcionários da Mindsight são desconsiderados."
