@@ -698,10 +698,17 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
         'Caminho': ' > '.join(l['caminho']),
     } for l in linhas])
 
-    # Funcionários (distintos) por área: direto e somando as áreas abaixo
-    func_direto = {}
+    # Funcionários por área (posição atual de cada um: vínculo em aberto mais recente; sem vínculo
+    # em aberto, o mais recente). Direto e somando as áreas abaixo.
+    posicao = {}
     for l in linhas:
-        func_direto.setdefault(l['caminho'], set()).add(l['employee_code'])
+        ordem = (l['end'] == '', l['start'])
+        atual = posicao.get(l['employee_code'])
+        if atual is None or ordem > atual[0]:
+            posicao[l['employee_code']] = (ordem, l['caminho'])
+    func_direto = {}
+    for cod, (_, caminho) in posicao.items():
+        func_direto.setdefault(caminho, set()).add(cod)
     func_total = {}
     for c in nos:
         func_total[c] = set().union(*[f for cam, f in func_direto.items() if cam[:len(c)] == c] or [set()])
@@ -740,7 +747,11 @@ def gerar_saida(linhas, avisos, nome_func, areas_controle, niveis, modo, hoje, q
     resumo = pd.DataFrame(resumo, columns=['Item', 'Valor'])
     resumo['Valor'] = resumo['Valor'].astype(str)
 
-    arvore_nos = {c: {**nos[c], 'direto': len(func_direto.get(c, ())), 'total': len(func_total[c])}
+    def _pessoas(codigos):
+        return sorted(((nome_func.get(cod, '') or cod, cod) for cod in codigos), key=lambda x: _chave_nome(x[0]))
+
+    arvore_nos = {c: {**nos[c], 'direto': len(func_direto.get(c, ())), 'total': len(func_total[c]),
+                      'pessoas': _pessoas(func_direto.get(c, ()))}
                   for c in ordenados}
 
     return {
@@ -785,37 +796,135 @@ def montar_hierarquia_planilha(dados, planilha, cols_niveis, col_cpf, col_email,
 # =============================================================================
 # ÁRVORE EM CASCATA
 # =============================================================================
-def html_arvore(nos):
-    """HTML com <details> aninhados: raiz em cima, filhos abrem em cascata."""
+def html_arvore(nos, titulo='', subtitulo='', interno=True):
+    """
+    Página HTML (autossuficiente) com a árvore em cascata: raiz em cima, filhos abrem em cascata e
+    cada área mostra, recolhida, a lista dos funcionários que ficam nela. Tem busca (área ou pessoa),
+    botões para abrir/fechar tudo e para esconder os funcionários.
+    titulo/subtitulo: cabeçalho (para o arquivo enviado ao cliente).
+    interno: mostra códigos e a etiqueta "já existe" (uso interno). Para o cliente, use False.
+    """
     filhos = {}
     for c in nos:
         filhos.setdefault(c[:-1], []).append(c)
+    e = html.escape
+
+    def _lista(pessoas):
+        if not pessoas:
+            return ''
+        itens = ''.join(
+            f"<li>{e(nome)}" + (f" <span class='cod'>{e(cod)}</span>" if interno and nome != cod else '') + "</li>"
+            for nome, cod in pessoas)
+        rotulo = f"{len(pessoas)} funcionário{'s' if len(pessoas) != 1 else ''} nesta área"
+        return f"<details class='funcs'><summary>👥 {rotulo}</summary><ul class='lista'>{itens}</ul></details>"
 
     def _no(c, profundidade):
         n = nos[c]
+        etiqueta = (f"<b>{e(n['name'])}</b>"
+                    + (f" <span class='cod'>{e(n['code'])}</span>" if interno else '')
+                    + f" <span class='qtd' title='Funcionários na área e nas áreas abaixo dela'>{n['total']}</span>"
+                    + ("<span class='existe'>já existe</span>" if interno and n.get('existe') else ''))
+        conteudo = _lista(n.get('pessoas', [])) + ''.join(_no(f, profundidade + 1) for f in filhos.get(c, []))
+        busca = e(n['name'], quote=True)
+        if not conteudo:
+            return f"<div class='no folha' data-nome=\"{busca}\">{etiqueta}</div>"
         aberto = ' open' if profundidade == 0 else ''
-        etiqueta = (f"<b>{html.escape(n['name'])}</b> "
-                    f"<span class='cod'>{html.escape(n['code'])}</span> "
-                    f"<span class='qtd'>{n['total']} func.</span>"
-                    + ("<span class='existe'>já existe</span>" if n.get('existe') else ''))
-        if c not in filhos:
-            return f"<div class='folha'>{etiqueta}</div>"
-        corpo = ''.join(_no(f, profundidade + 1) for f in filhos[c])
-        return f"<details{aberto}><summary>{etiqueta}</summary><div class='filhos'>{corpo}</div></details>"
+        return (f"<details class='no' data-nome=\"{busca}\"{aberto}><summary>{etiqueta}</summary>"
+                f"<div class='filhos'>{conteudo}</div></details>")
 
     corpo = ''.join(_no(c, 0) for c in filhos.get((), []))
-    return f"""
-    <style>
-      body {{ font-family: 'Source Sans Pro', sans-serif; font-size: 14px; margin: 0; }}
-      details > summary {{ cursor: pointer; padding: 3px 0; }}
-      .filhos {{ margin-left: 22px; border-left: 1px dashed #bbb; padding-left: 10px; }}
-      .folha {{ padding: 3px 0 3px 16px; }}
-      .cod {{ color: #666; font-family: monospace; font-size: 12px; margin-left: 6px; }}
-      .qtd {{ background: #eef3fb; color: #1f4e8c; border-radius: 8px; padding: 0 6px; font-size: 12px; margin-left: 6px; }}
-      .existe {{ background: #fff4e0; color: #8a5a00; border-radius: 8px; padding: 0 6px; font-size: 12px; margin-left: 6px; }}
-    </style>
-    <div>{corpo}</div>
-    """
+    cabecalho = ''
+    if titulo:
+        cabecalho = f"<h1>{e(titulo)}</h1>" + (f"<p class='sub'>{e(subtitulo)}</p>" if subtitulo else '')
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{e(titulo or 'Hierarquia de áreas')}</title>
+<style>
+  body {{ font-family: 'Source Sans Pro', 'Segoe UI', Arial, sans-serif; font-size: 14px; color: #262730;
+         margin: {'24px auto; max-width: 1100px; padding: 0 16px' if titulo else '0'}; }}
+  h1 {{ font-size: 22px; margin: 0 0 4px; }}
+  .sub {{ color: #666; margin: 0 0 16px; }}
+  .barra {{ position: sticky; top: 0; background: #fff; padding: 6px 0 10px; display: flex; gap: 8px;
+            flex-wrap: wrap; align-items: center; z-index: 1; border-bottom: 1px solid #eee; margin-bottom: 8px; }}
+  .barra input[type=search] {{ flex: 1; min-width: 220px; padding: 6px 10px; border: 1px solid #ccc; border-radius: 6px; font-size: 14px; }}
+  .barra button {{ padding: 6px 10px; border: 1px solid #ccc; background: #f7f7f9; border-radius: 6px; cursor: pointer; font-size: 13px; }}
+  .barra label {{ font-size: 13px; color: #444; }}
+  details > summary {{ cursor: pointer; padding: 3px 0; }}
+  .filhos {{ margin-left: 22px; border-left: 1px dashed #bbb; padding-left: 10px; }}
+  .folha {{ padding: 3px 0 3px 16px; }}
+  .cod {{ color: #777; font-family: Consolas, monospace; font-size: 12px; margin-left: 4px; }}
+  .qtd {{ background: #eef3fb; color: #1f4e8c; border-radius: 8px; padding: 0 7px; font-size: 12px; margin-left: 6px; }}
+  .existe {{ background: #fff4e0; color: #8a5a00; border-radius: 8px; padding: 0 6px; font-size: 12px; margin-left: 6px; }}
+  details.funcs > summary {{ color: #555; font-size: 13px; }}
+  .lista {{ list-style: none; margin: 4px 0 8px; padding: 8px 10px; background: #fafafa; border: 1px solid #eee;
+           border-radius: 6px; display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+           gap: 2px 16px; max-height: 260px; overflow-y: auto; }}
+  .lista li {{ font-size: 13px; padding: 1px 0; }}
+  .marca {{ background: #fff3a3; border-radius: 3px; }}
+  .lista li.marca {{ justify-self: start; padding: 1px 4px; }}
+  body.sem-func details.funcs {{ display: none; }}
+  .vazio {{ color: #888; padding: 8px 0; display: none; }}
+</style></head>
+<body>
+{cabecalho}
+<div class="barra">
+  <input type="search" id="busca" placeholder="Buscar área ou funcionário...">
+  <button onclick="abrirTudo(true)">Abrir tudo</button>
+  <button onclick="abrirTudo(false)">Fechar tudo</button>
+  <label><input type="checkbox" id="mostrar" checked onchange="document.body.classList.toggle('sem-func', !this.checked)"> Mostrar funcionários</label>
+</div>
+<div id="arvore">{corpo}</div>
+<div class="vazio" id="vazio">Nada encontrado.</div>
+<script>
+  const norm = t => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  function abrirTudo(abrir) {{
+    document.querySelectorAll('#arvore details.no').forEach(d => d.open = abrir);
+    if (!abrir) document.querySelectorAll('#arvore details.funcs').forEach(d => d.open = false);
+  }}
+  function mostrarAcima(el) {{
+    let p = el.parentElement;
+    while (p && p.id !== 'arvore') {{
+      if (p.classList.contains('no')) p.style.display = '';
+      if (p.tagName === 'DETAILS') p.open = true;
+      p = p.parentElement;
+    }}
+  }}
+  document.getElementById('busca').addEventListener('input', ev => {{
+    const q = norm(ev.target.value.trim());
+    const nos = document.querySelectorAll('#arvore .no');
+    const pessoas = document.querySelectorAll('#arvore .lista li');
+    document.querySelectorAll('#arvore .marca').forEach(x => x.classList.remove('marca'));
+    if (!q) {{
+      nos.forEach(n => n.style.display = '');
+      pessoas.forEach(li => li.style.display = '');
+      document.getElementById('vazio').style.display = 'none';
+      return;
+    }}
+    nos.forEach(n => n.style.display = 'none');
+    pessoas.forEach(li => li.style.display = 'none');
+    let achou = 0;
+    nos.forEach(n => {{
+      if (norm(n.dataset.nome).includes(q)) {{
+        achou++;
+        n.style.display = '';
+        n.querySelectorAll('.no, li').forEach(x => x.style.display = '');
+        n.querySelector('b').classList.add('marca');
+        mostrarAcima(n);
+      }}
+    }});
+    pessoas.forEach(li => {{
+      if (norm(li.textContent).includes(q)) {{
+        achou++;
+        li.style.display = '';
+        li.classList.add('marca');
+        mostrarAcima(li);
+      }}
+    }});
+    document.getElementById('vazio').style.display = achou ? 'none' : 'block';
+  }});
+</script>
+</body></html>"""
 
 
 # =============================================================================
@@ -1034,12 +1143,25 @@ def render_aba9():
         st.dataframe(res['avisos'], width='stretch', hide_index=True)
 
     st.write(f"### 🌳 Nova hierarquia ({len(res['arvore'])} áreas)")
-    st.caption("Clique em uma área para abrir as de baixo. O número mostra os funcionários da área e das áreas abaixo dela.")
-    altura = min(700, 120 + 26 * len([c for c in res['arvore_nos'] if len(c) <= 2]))
+    st.caption("Clique em uma área para abrir as de baixo e em 👥 para ver os funcionários dela. O número azul mostra "
+               "os funcionários da área e das áreas abaixo dela. Dá para buscar por área ou por funcionário.")
+    pagina = html_arvore(res['arvore_nos'])
     if hasattr(st, 'iframe'):  # Streamlit novo (components.v1.html está sendo descontinuado)
-        st.iframe(html_arvore(res['arvore_nos']), height=altura)
+        st.iframe(pagina, height=620)
     else:
-        components.html(html_arvore(res['arvore_nos']), height=altura, scrolling=True)
+        components.html(pagina, height=620, scrolling=True)
+
+    qtd_func = len({cod for n in res['arvore_nos'].values() for _, cod in n['pessoas']})
+    subtitulo = (f"{len(res['arvore'])} áreas · {qtd_func} funcionários · gerado em "
+                 f"{date.today().strftime('%d/%m/%Y')}")
+    c1, c2 = st.columns([1, 2])
+    com_codigos = c2.checkbox("Incluir códigos de área e de funcionário no arquivo", value=False, key="codigos_html_t9")
+    c1.download_button("📥 Baixar árvore para o cliente (HTML)",
+                       data=html_arvore(res['arvore_nos'], titulo=f"Hierarquia de áreas · {tenant}",
+                                        subtitulo=subtitulo, interno=com_codigos).encode('utf-8'),
+                       file_name=f"{tenant}_hierarquia_areas.html", mime="text/html", key="down_t9_html")
+    st.caption("O arquivo abre em qualquer navegador, sem internet e sem login. Ele mostra só nomes "
+               "(sem os códigos, a menos que você marque a opção ao lado).")
     with st.expander("Ver a hierarquia em tabela"):
         st.caption("Áreas com situação 'Já existe' são reaproveitadas: não são criadas de novo, só a área pai "
                    "delas é atualizada (veja o arquivo 3).")
